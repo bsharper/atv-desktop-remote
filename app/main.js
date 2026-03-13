@@ -409,62 +409,47 @@ function registerHotkeys() {
     } catch (err) {
         console.log(`Error unregistering hotkeys: ${err}`)
     } 
-    var registered = false;   
+    const toggleWindow = () => {
+        if (isWindowShown()) {
+            hideWindow();
+        } else {
+            showWindow();
+        }
+        win.webContents.send('shortcutWin');
+    };
+
     if (fs.existsSync(hotkeyPath)) {
-        
-        var hotkeys = fs.readFileSync(hotkeyPath, {encoding: 'utf-8'}).trim();
-        if (hotkeys.indexOf(",") > -1) {
-            hotkeys = hotkeys.split(',').map(el => { return el.trim() });
-        } else {
-            hotkeys = [hotkeys];
+        const hotkeys = fs.readFileSync(hotkeyPath, {encoding: 'utf-8'})
+            .split(',')
+            .map(hotkey => hotkey.trim())
+            .filter(hotkey => hotkey !== '');
+
+        if (hotkeys.length === 0) {
+            console.log('Custom hotkey config is empty, skipping hotkey registration')
+            return;
         }
+
         console.log(`Registering custom hotkeys: ${hotkeys}`)
-        var errs = hotkeys.map(hotkey => {
+        const results = hotkeys.map(hotkey => {
             console.log(`Registering hotkey: ${hotkey}`)
-            return globalShortcut.register(hotkey, () => {
-                if (isWindowShown()) {
-                    hideWindow();
-                } else {
-                    showWindow();
+            return globalShortcut.register(hotkey, toggleWindow);
+        });
+        if (!results.every(Boolean)) {
+            results.forEach((registered, index) => {
+                if (!registered) {
+                    console.log(`Error registering hotkey: ${hotkeys[index]}`)
                 }
-                win.webContents.send('shortcutWin');
-            })
-        })
-        // var ret = globalShortcut.registerAll(hotkeys, () => {
-        //     if (mb.window.isVisible()) {
-        //         hideWindow();
-        //     } else {
-        //         showWindow();
-        //     }
-        //     win.webContents.send('shortcutWin');
-        // })
-        var ret = errs.every(el => { return el });
-        if (!ret) {
-            errs.forEach((err, idx) => {
-                if (!err) {
-                    console.log(`Error registering hotkey: ${hotkeys[idx]}`)
-                }
-            })
+            });
             console.log(`Error registering hotkeys: ${hotkeys}`)
-        } else {
-            registered =true;
         }
-    } 
-    if (!registered) {
-        const fallbackHotkeys = process.platform === 'darwin'
-            ? ['Command+Control+R']
-            : ['Super+Shift+R', 'Control+Shift+R'];
-        const fallbackRegistered = globalShortcut.registerAll(fallbackHotkeys, () => {
-            if (isWindowShown()) {
-                hideWindow();
-            } else {
-                showWindow();
-            }
-            win.webContents.send('shortcutWin');
-        })
-        if (!fallbackRegistered) {
-            console.log(`Error registering fallback hotkeys: ${fallbackHotkeys}`)
-        }
+        return;
+    }
+
+    const fallbackHotkeys = process.platform === 'darwin'
+        ? ['Command+Control+R']
+        : ['Super+Shift+R', 'Control+Shift+R'];
+    if (!globalShortcut.registerAll(fallbackHotkeys, toggleWindow)) {
+        console.log(`Error registering fallback hotkeys: ${fallbackHotkeys}`)
     }
 }
 
