@@ -30,11 +30,13 @@
         "fullclean": "npx rimraf node_modules app/node_modules dist",
         "clean": "npx rimraf node_modules app/node_modules",
         "reset": "npm run clean && npm install --legacy-peer-deps",
-        "build": "npx electron-builder -m",
+        "build": "npx electron-builder --mac dir -c.mac.identity=null -c.mac.hardenedRuntime=false && codesign --force --deep --sign - \"dist/mac$(node -p \"process.arch === 'arm64' ? '-arm64' : ''\")/ATV Remote.app\"",
+        "build:signed": "npx electron-builder -m",
         "build:linux": "npx electron-builder -l",
         "docker-build": "./electron_docker.sh 'npm run build:win'",
         "build:win": "npx electron-builder -w",
-        "build-arm": "npx electron-builder -m --arm64"
+        "build-arm": "npx electron-builder --mac dir --arm64 -c.mac.identity=null -c.mac.hardenedRuntime=false && codesign --force --deep --sign - 'dist/mac-arm64/ATV Remote.app'",
+        "build-arm:signed": "npx electron-builder -m --arm64"
     },
     "devDependencies": {
         "electron": "^41.1.0",
@@ -44,5 +46,8 @@
     "dependencies": {
         "@electron/remote": "^2.1.2",
         "menubar": "^9.5.1"
+    },
+    "allowScripts": {
+        "electron@41.10.7": true
     }
 }

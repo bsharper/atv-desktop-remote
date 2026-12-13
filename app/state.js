@@ -12,6 +12,7 @@ const STALE_CONNECTION_TIMEOUT = 3600000;  //  5000;
 // Valid states
 const States = {
     INIT: 'init',
+    SELECTING_DEVICE: 'selecting_device',
     SCANNING: 'scanning',
     PAIRING_1: 'pairing_1',
     PAIRING_2: 'pairing_2',
@@ -21,11 +22,12 @@ const States = {
 
 // Valid transitions: { fromState: [allowedNextStates] }
 const validTransitions = {
-    [States.INIT]: [States.SCANNING, States.CONNECTING],
-    [States.SCANNING]: [States.PAIRING_1],
+    [States.INIT]: [States.SELECTING_DEVICE, States.SCANNING, States.CONNECTING],
+    [States.SELECTING_DEVICE]: [States.SCANNING, States.CONNECTING],
+    [States.SCANNING]: [States.PAIRING_1, States.SELECTING_DEVICE],
     [States.PAIRING_1]: [States.PAIRING_2, States.CONNECTING, States.SCANNING],
     [States.PAIRING_2]: [States.CONNECTING, States.SCANNING],
-    [States.CONNECTING]: [States.CONNECTED, States.CONNECTING, States.SCANNING],
+    [States.CONNECTING]: [States.CONNECTED, States.CONNECTING, States.SELECTING_DEVICE],
     [States.CONNECTED]: [States.SCANNING, States.CONNECTING]
 };
 
@@ -101,9 +103,11 @@ class AppState extends EventEmitter {
 
         // Handle state-specific logic
         switch (newState) {
+            case States.SELECTING_DEVICE:
             case States.SCANNING:
                 this._pairDevice = null;
                 this._connectRetries = 0;
+                this._credentials = null;
                 break;
 
             case States.PAIRING_1:

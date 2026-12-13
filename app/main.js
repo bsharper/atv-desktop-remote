@@ -5,6 +5,7 @@ const path = require('path');
 require('@electron/remote/main').initialize()
 const menubar = require('menubar').menubar;
 const util = require('util');
+const execFile = util.promisify(require('node:child_process').execFile);
 var secondWindow;
 process.env['MYPATH'] = path.join(process.env.APPDATA || (process.platform == 'darwin' ? process.env.HOME + '/Library/Application Support' : process.env.HOME + "/.local/share"), "ATV Remote");
 const lodash = _ = require('./js/lodash.min');
@@ -25,6 +26,23 @@ const isLinux = process.platform === 'linux';
 const shouldAutoShowOnLinuxStartup = process.platform === 'linux';
 const linuxTrayIconPath = path.join(__dirname, 'images', 'full.png');
 const linuxTaskbarIconPath = path.join(__dirname, 'images', 'full.png');
+
+ipcMain.handle('currentWifiName', async () => {
+    if (process.platform !== 'darwin') return '';
+
+    try {
+        const { stdout } = await execFile('/usr/sbin/system_profiler',
+            ['SPAirPortDataType', '-detailLevel', 'basic', '-json'], { timeout: 5000 });
+        const { SPAirPortDataType = [] } = JSON.parse(stdout);
+        const names = new Set(SPAirPortDataType
+            .flatMap(item => item.spairport_airport_interfaces || [])
+            .map(item => item.spairport_current_network_information?._name)
+            .filter(name => typeof name === 'string' && name.trim() && name.toLowerCase() !== '<redacted>'));
+        return names.size === 1 ? [...names][0] : '';
+    } catch {
+        return '';
+    }
+});
 
 // === Tray icon blink ===
 const BLINK_COUNT      = 4;    // number of on/off cycles per command

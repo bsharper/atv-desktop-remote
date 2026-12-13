@@ -175,6 +175,10 @@ async function init() {
     });
 
     $('#cancelPairing').on('click', () => {
+        if (appState.state === States.SCANNING && device.getPairedDevices().length > 0) {
+            appState.transition(States.SELECTING_DEVICE);
+            return;
+        }
         console.log('Cancelling pairing');
         window.location.reload();
     });
@@ -197,10 +201,11 @@ async function init() {
     // Offer to clean up legacy Python files
     await checkLegacyCleanup();
 
-    // Check for saved credentials and start appropriate flow
-    if (device.hasValidCredentials()) {
-        const creds = device.getActiveCredentials();
-        appState.transition(States.CONNECTING, { credentials: creds });
+    const pairedDevices = device.getPairedDevices();
+    if (pairedDevices.length > 1) {
+        appState.transition(States.SELECTING_DEVICE);
+    } else if (pairedDevices.length === 1) {
+        appState.transition(States.CONNECTING, { credentials: pairedDevices[0].credentials });
     } else {
         appState.transition(States.SCANNING);
     }
@@ -214,23 +219,14 @@ window.openKeyboardClick = function(event) {
 
 // DOM ready - start initialization
 $(function() {
-    // Wait for IPC ready signal from main process
-    ipcRenderer.on('wsserver_started', () => {
-        console.log('Main process ready');
+    let started = false;
+    function start() {
+        if (started) return;
+        started = true;
         checkEnv();
-        init().then(() => {
-            console.log('App initialized');
-        });
-    });
+        init().catch(err => console.error('Initialization failed:', err));
+    }
 
-    // Also initialize on DOM ready if IPC already sent (in case of reload)
-    setTimeout(() => {
-        if (appState.state === States.INIT) {
-            console.log('Fallback init after timeout');
-            checkEnv();
-            init().then(() => {
-                console.log('App initialized (fallback)');
-            });
-        }
-    }, 500);
+    ipcRenderer.once('wsserver_started', start);
+    setTimeout(start, 500);
 });

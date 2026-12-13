@@ -7,19 +7,6 @@
 const { States, appState } = require('./state');
 const device = require('./device');
 
-// View name to DOM element mapping
-const viewElements = {
-    [States.INIT]: '#initText',
-    [States.SCANNING]: '#addNewElements',
-    [States.PAIRING_1]: '#addNewElements',
-    [States.PAIRING_2]: '#addNewElements',
-    [States.CONNECTING]: '#runningElements',
-    [States.CONNECTED]: '#runningElements'
-};
-
-// Track current view for cleanup
-let currentView = null;
-
 // Long press state (scoped to module)
 let longPressTimers = {};
 let longPressProgress = {};
@@ -44,12 +31,20 @@ function showView(state, data = {}) {
     $('#initText').hide();
     $('#addNewElements').hide();
     $('#runningElements').hide();
-
-    currentView = state;
+    $('#savedDeviceElements').prop('hidden', true);
+    $('#statusText').hide();
+    $('#topTextKBLink').hide();
+    $('#topTextHeader').show();
+    $('#atvDropdownContainer').hide();
 
     switch (state) {
         case States.INIT:
             showInitView();
+            break;
+        case States.SELECTING_DEVICE:
+            $('#savedDeviceElements').prop('hidden', false);
+            $('#savedDeviceError').text(data.message || '').prop('hidden', !data.message);
+            setupDeviceDropdown('#savedDeviceDropdownContainer', 'savedDeviceDropdown', false);
             break;
         case States.SCANNING:
             showScanningView();
@@ -82,8 +77,7 @@ function showScanningView() {
     $('#loader').fadeIn();
     $('#pairingElements').hide();
     $('#pairCodeElements').hide();
-    $('#topTextKBLink').hide();
-    $('#atvDropdownContainer').html('');
+    $('#cancelPairing').toggle(device.getPairedDevices().length > 0);
     setStatus('Please wait, scanning...');
     $('#pairingLoader').html(getLoader());
 }
@@ -96,6 +90,7 @@ function showPairingView(data = {}) {
     $('#addNewElements').show();
     $('#loader').hide();
     $('#pairingElements').show();
+    $('#cancelPairing').show();
     $('#results').hide();
     $('#pairCodeElements').show();
     $('#pairCode').val('').focus();
@@ -106,10 +101,7 @@ function showPairingView(data = {}) {
 /**
  * Show connecting view
  */
-function showConnectingView(data = {}) {
-    $('#runningElements').show();
-    $('#pairingElements').hide();
-
+function showConnectingView() {
     const retries = appState.connectRetries;
     if (retries > 0) {
         setStatus(`Connecting to ATV... (attempt ${retries + 1})`);
@@ -128,7 +120,8 @@ function showConnectedView() {
     $('#statusText').hide();
 
     setupRemoteButtons();
-    setupDeviceDropdown();
+    $('#atvDropdownContainer').show();
+    setupDeviceDropdown('#atvDropdownContainer', 'remoteDropdown', true);
     setupKeyboardLink();
 }
 
@@ -142,7 +135,9 @@ function createDevicePicker(devices) {
     $('#pairingLoader').html('');
     $('#pairStepNum').html('1');
     $('#pairProtocolName').html('Companion');
+    $('#results').show();
     $('#pairingElements').show();
+    $('#cancelPairing').show();
 
     const options = devices.map(el => ({ id: el, text: el }));
     options.unshift({ id: '', text: 'Select a device to pair' });
@@ -151,6 +146,7 @@ function createDevicePicker(devices) {
     if ($('#atv_picker').data('select2')) {
         $('#atv_picker').select2('destroy');
     }
+    $('#atv_picker').empty();
 
     $('#atv_picker').select2({
         data: options,
@@ -282,43 +278,40 @@ function setupRemoteButtons() {
 /**
  * Setup device dropdown in footer for switching between paired devices
  */
-function setupDeviceDropdown() {
-    const allCreds = device.getAllCredentials();
-    const deviceNames = Object.keys(allCreds);
-    const activeCreds = device.getActiveCredentials();
-
-    let selectedIndex = 0;
-    deviceNames.forEach((name, i) => {
-        if (JSON.stringify(allCreds[name]) === JSON.stringify(activeCreds)) {
-            selectedIndex = i;
-        }
+function setupDeviceDropdown(container, id, connected) {
+    const pairedDevices = device.getPairedDevices();
+    const options = pairedDevices.map(({ name, credentials, active }, index) => {
+        const wifiNames = credentials.wifiNames || [];
+        return {
+            id: String(index),
+            text: wifiNames.length ? `${name} — ${wifiNames.join(', ')}` : name,
+            selected: connected && active
+        };
     });
+    options.unshift({ id: '', text: '' });
+    options.push({ id: 'addnew', text: 'Pair another Apple TV' });
 
-    const options = deviceNames.map((name, i) => ({
-        id: name,
-        text: name,
-        selected: i === selectedIndex
-    }));
+    const $container = $(container);
+    const $previous = $container.find('select');
+    if ($previous.data('select2')) {
+        $previous.select2('destroy');
+    }
+    const $dropdown = $('<select>').attr({ id, 'aria-label': 'Choose a paired Apple TV' });
+    $container.empty().append($dropdown);
 
-    options.unshift({ id: 'addnew', text: 'Pair another remote' });
-
-    let html = `<span class='ctText'>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</span>`;
-    html += `<select id="remoteDropdown"></select>`;
-    $('#atvDropdownContainer').html(html);
-
-    $('#remoteDropdown').select2({
+    $dropdown.select2({
         data: options,
-        placeholder: 'Select a remote',
+        placeholder: 'Select an Apple TV',
+        width: '200px',
         dropdownAutoWidth: true,
         minimumResultsForSearch: Infinity
-    }).off('change').on('change', () => {
-        const selected = $('#remoteDropdown').val();
+    }).on('change', () => {
+        const selected = $dropdown.val();
         if (selected === 'addnew') {
             appState.transition(States.SCANNING);
         } else if (selected) {
-            const creds = device.getCredentials(selected);
-            device.setActiveCredentials(creds);
-            appState.transition(States.CONNECTING, { credentials: creds });
+            const { credentials } = pairedDevices[Number(selected)];
+            appState.transition(States.CONNECTING, { credentials });
         }
     });
 }

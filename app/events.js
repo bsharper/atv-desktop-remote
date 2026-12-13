@@ -121,11 +121,7 @@ function setupIPC() {
     });
 
     ipcRenderer.on('powerResume', () => {
-        // Don't attempt reconnect if we're in the middle of pairing
-        if (appState.state === States.PAIRING_1 || appState.state === States.PAIRING_2) {
-            console.log('Power resumed during pairing, ignoring reconnect');
-            return;
-        }
+        if (appState.state !== States.CONNECTED) return;
         // Reconnect after sleep/wake
         const creds = device.getActiveCredentials();
         if (creds) {
@@ -175,6 +171,8 @@ function setupKeyboard() {
     });
 
     window.addEventListener('keydown', (e) => {
+        if (e.target?.id === 'pairWifiName') return;
+
         let key = e.key;
         if (key === ' ') key = 'Space';
 
@@ -265,11 +263,7 @@ function setupDeviceEvents() {
     });
 
     device.events.on('connection_lost', (error) => {
-        // Don't attempt reconnect if we're in the middle of pairing
-        if (appState.state === States.PAIRING_1 || appState.state === States.PAIRING_2) {
-            console.log('Connection lost during pairing, ignoring reconnect');
-            return;
-        }
+        if (appState.state !== States.CONNECTED) return;
         console.log('Connection lost, attempting reconnect...');
         const creds = device.getActiveCredentials();
         if (creds) {
@@ -474,13 +468,13 @@ function submitPairingCode() {
     }
 
     $('#pairCode').val('');
+    const wifiName = $('#pairWifiName').val().trim();
     console.log('Calling finishPair2...');
     device.finishPair2(code)
         .then((credentials) => {
             console.log('finishPair2 succeeded, got credentials');
-            device.saveCredentials(appState.pairDevice, credentials);
-            device.setActiveCredentials(credentials);
-            appState.transition(States.CONNECTING, { credentials });
+            const savedCredentials = device.saveCredentials(appState.pairDevice, credentials, wifiName);
+            appState.transition(States.CONNECTING, { credentials: savedCredentials });
         })
         .catch(err => {
             console.error('Pairing failed:', err);
@@ -669,9 +663,14 @@ async function startPairing(deviceName) {
 }
 
 // Subscribe to state changes that need action
+let currentScan;
 appState.on(States.SCANNING, () => {
-    device.scan().then(devices => {
-        views.createDevicePicker(devices);
+    const scan = device.scan();
+    currentScan = scan;
+    scan.then(devices => {
+        if (currentScan === scan && appState.state === States.SCANNING) {
+            views.createDevicePicker(devices);
+        }
     });
 });
 
@@ -680,6 +679,15 @@ appState.on(States.PAIRING_1, (data) => {
     setupPairingHandlers();
 
     if (data.device) {
+        const $wifiName = $('#pairWifiName');
+        let edited = false;
+        $wifiName.val('').off('input.wifiName').on('input.wifiName', () => { edited = true; });
+        ipcRenderer.invoke('currentWifiName').then(name => {
+            if (!edited && appState.state === States.PAIRING_1 && appState.pairDevice === data.device) {
+                $wifiName.val(name);
+            }
+        }).catch(() => {});
+
         device.startPair(data.device).catch(err => {
             console.error('Start pairing failed:', err);
             views.setStatus('Could not start pairing.');
@@ -688,10 +696,9 @@ appState.on(States.PAIRING_1, (data) => {
 });
 
 appState.on(States.CONNECTING, (data) => {
-    if (data.credentials) {
+    if (data.credentials && appState.connectRetries === 0) {
         device.connectWithRetry(data.credentials).catch(err => {
-            console.error('Connection failed after retries');
-            // State machine already transitioned to SCANNING
+            console.error('Connection workflow failed:', err);
         });
     }
 });
