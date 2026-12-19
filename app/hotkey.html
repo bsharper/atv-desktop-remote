@@ -139,8 +139,13 @@
 
         function saveHotkey() {
             var hotkeys = $('#all_hotkeys').val() || [];
-            fs.writeFileSync(hotkeyPath, hotkeys.join(','));
-            closeWindow();
+            try {
+                fs.mkdirSync(MYPATH, { recursive: true });
+                fs.writeFileSync(hotkeyPath, hotkeys.join(','));
+                closeWindow();
+            } catch (err) {
+                console.error('Unable to save hotkey configuration:', err);
+            }
         }
 
         function hotkeysFromParsed(parsedHotkeys) {
