@@ -7,6 +7,8 @@ const { States, appState } = require('./state');
 const device = require('./device');
 const views = require('./views');
 
+const PAIRING_HELP_URL = 'https://github.com/bsharper/atv-desktop-remote/blob/main/PAIRING.md';
+
 let ipcRenderer;
 let nativeTheme;
 let remote;
@@ -478,7 +480,10 @@ function submitPairingCode() {
         })
         .catch(err => {
             console.error('Pairing failed:', err);
-            views.setStatus('Pairing failed - restarting. Check PIN and try again.');
+            views.setStatus('Pairing failed - restarting. Check PIN and try again.', {
+                helpUrl: PAIRING_HELP_URL,
+                helpLabel: 'Pairing troubleshooting'
+            });
             restartPairing();
         });
 }
@@ -657,7 +662,10 @@ async function startPairing(deviceName) {
         // View update happens via state change
     } catch (err) {
         console.error('Start pairing failed:', err);
-        views.setStatus('Could not start pairing. Please try again.');
+        views.setStatus('Could not start pairing. Please try again.', {
+            helpUrl: PAIRING_HELP_URL,
+            helpLabel: 'Pairing troubleshooting'
+        });
         appState.transition(States.SCANNING);
     }
 }
@@ -690,7 +698,10 @@ appState.on(States.PAIRING_1, (data) => {
 
         device.startPair(data.device).catch(err => {
             console.error('Start pairing failed:', err);
-            views.setStatus('Could not start pairing.');
+            views.setStatus('Could not start pairing.', {
+                helpUrl: PAIRING_HELP_URL,
+                helpLabel: 'Pairing troubleshooting'
+            });
         });
     }
 });

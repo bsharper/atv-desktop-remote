@@ -32,7 +32,7 @@ function showView(state, data = {}) {
     $('#addNewElements').hide();
     $('#runningElements').hide();
     $('#savedDeviceElements').prop('hidden', true);
-    $('#statusText').hide();
+    $('#statusText').hide().removeClass('hasHelpLink').empty();
     $('#topTextKBLink').hide();
     $('#topTextHeader').show();
     $('#atvDropdownContainer').hide();
@@ -117,7 +117,7 @@ function showConnectedView() {
     $('#runningElements').show();
     $('#pairingElements').hide();
     $('#initText').hide();
-    $('#statusText').hide();
+    $('#statusText').hide().removeClass('hasHelpLink').empty();
 
     setupRemoteButtons();
     $('#atvDropdownContainer').show();
@@ -131,7 +131,7 @@ function showConnectedView() {
  */
 function createDevicePicker(devices) {
     $('#loader').hide();
-    $('#statusText').hide();
+    $('#statusText').hide().removeClass('hasHelpLink').empty();
     $('#pairingLoader').html('');
     $('#pairStepNum').html('1');
     $('#pairProtocolName').html('Companion');
@@ -328,9 +328,29 @@ function setupKeyboardLink() {
 
 /**
  * Set status text
+ * @param {string} text - Status message
+ * @param {Object} [options] - Optional status display options
+ * @param {string} [options.helpUrl] - External troubleshooting URL to show below the message
+ * @param {string} [options.helpLabel] - Label for the help link
  */
-function setStatus(text) {
-    $('#statusText').html(text).show();
+function setStatus(text, options = {}) {
+    const $status = $('#statusText');
+    $status.empty().text(text);
+    if (options.helpUrl) {
+        $status.addClass('hasHelpLink');
+        const $link = $('<a>', {
+            class: 'statusHelpLink',
+            href: options.helpUrl,
+            text: options.helpLabel || 'Troubleshooting help'
+        }).on('click', (e) => {
+            e.preventDefault();
+            require('electron').shell.openExternal(options.helpUrl);
+        });
+        $status.append($link);
+    } else {
+        $status.removeClass('hasHelpLink');
+    }
+    $status.show();
 }
 
 /**
