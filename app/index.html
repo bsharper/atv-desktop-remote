@@ -52,6 +52,11 @@
         </div>
         <div id="main">
 
+            <section id="savedDeviceElements" class="center" hidden>
+                <p id="savedDeviceError" role="status" hidden></p>
+                <label for="savedDeviceDropdown">Choose a paired Apple TV</label>
+                <div id="savedDeviceDropdownContainer"></div>
+            </section>
             <div id="addNewElements">
                 <div id="loader">
                     <div id="pairingLoader"></div>
@@ -65,11 +70,15 @@
                     <div id="pairCodeElements">
                         <label for="pairCode">Enter the 4 digit code here. This will be displayed on the device you selected.<br><span style="font-size:0.8em">Pairing <span id="pairProtocolName">Companion</span> credentials (pairing step <span id="pairStepNum">1</span> of 1)</span>
                         <input id="pairCode" type="text" style="text-align: center" maxlength="4" />
-                    </label><button onclick="javascript:;" class="simpleButton" id="pairButton">Submit</button>
-                    
+                        </label>
+                        <div>
+                            <label for="pairWifiName">Wi-Fi name (optional)</label>
+                            <input id="pairWifiName" type="text" autocomplete="off" />
+                        </div>
+                        <button onclick="javascript:;" class="simpleButton" id="pairButton">Submit</button>
                     </div>
-                    <button id="cancelPairing" class="simpleButton"><span class="keyText">Cancel</span><span class="keyTextAlt">Cancel</span></button>
                 </div>
+                <button id="cancelPairing" class="simpleButton"><span class="keyText">Cancel</span><span class="keyTextAlt">Cancel</span></button>
             </div>
             <div id="runningElements">
 

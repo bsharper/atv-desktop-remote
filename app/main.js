@@ -5,6 +5,7 @@ const path = require('path');
 require('@electron/remote/main').initialize()
 const menubar = require('menubar').menubar;
 const util = require('util');
+const execFile = util.promisify(require('node:child_process').execFile);
 var secondWindow;
 process.env['MYPATH'] = path.join(process.env.APPDATA || (process.platform == 'darwin' ? process.env.HOME + '/Library/Application Support' : process.env.HOME + "/.local/share"), "ATV Remote");
 const lodash = _ = require('./js/lodash.min');
@@ -21,6 +22,27 @@ var handleVolumeButtonsGlobal = false;
 
 var mb;
 var kbHasFocus;
+const isLinux = process.platform === 'linux';
+const shouldAutoShowOnLinuxStartup = process.platform === 'linux';
+const linuxTrayIconPath = path.join(__dirname, 'images', 'full.png');
+const linuxTaskbarIconPath = path.join(__dirname, 'images', 'full.png');
+
+ipcMain.handle('currentWifiName', async () => {
+    if (process.platform !== 'darwin') return '';
+
+    try {
+        const { stdout } = await execFile('/usr/sbin/system_profiler',
+            ['SPAirPortDataType', '-detailLevel', 'basic', '-json'], { timeout: 5000 });
+        const { SPAirPortDataType = [] } = JSON.parse(stdout);
+        const names = new Set(SPAirPortDataType
+            .flatMap(item => item.spairport_airport_interfaces || [])
+            .map(item => item.spairport_current_network_information?._name)
+            .filter(name => typeof name === 'string' && name.trim() && name.toLowerCase() !== '<redacted>'));
+        return names.size === 1 ? [...names][0] : '';
+    } catch {
+        return '';
+    }
+});
 
 // === Tray icon blink ===
 const BLINK_COUNT      = 4;    // number of on/off cycles per command
@@ -175,11 +197,15 @@ function createInputWindow() {
 function createWindow() {
     mb = menubar({
         preloadWindow: preloadWindow,
-        showDockIcon: false,
+        icon: isLinux ? linuxTrayIconPath : undefined,
+        tooltip: 'ATV Remote',
+        showDockIcon: isLinux,
         browserWindow: {
             width: 300,
             height: 500,
             alwaysOnTop: false,
+            skipTaskbar: !isLinux,
+            icon: isLinux ? linuxTaskbarIconPath : undefined,
             webPreferences: {
                 nodeIntegration: true,
                 enableRemoteModule: true,
@@ -194,6 +220,32 @@ function createWindow() {
 
         initTrayAnimation();
 
+        if (isLinux) {
+            const appIcon = nativeImage.createFromPath(linuxTaskbarIconPath);
+            if (!appIcon.isEmpty()) {
+                win.setIcon(appIcon);
+            }
+        }
+
+        if (isLinux) {
+            // menubar hides the window on blur by default; disable this on Linux
+            // so the app behaves like a regular desktop window.
+            win.removeAllListeners('blur');
+
+            // Ensure internal menubar hide behavior keeps a taskbar entry and
+            // allows restore by clicking the taskbar icon.
+            const originalHideWindow = mb.hideWindow.bind(mb);
+            mb.hideWindow = () => {
+                if (win && !win.isDestroyed()) {
+                    if (!win.isMinimized()) {
+                        win.minimize();
+                    }
+                    return;
+                }
+                originalHideWindow();
+            };
+        }
+       
         var webContents = win.webContents;
         createInputWindow()
        
@@ -242,7 +294,7 @@ function createWindow() {
 
         ipcMain.handle('hideWindow', (event) => {
             console.log('hiding window');
-            mb.hideWindow();
+            hideWindow();
         });
         ipcMain.handle('isProduction', (event) => {
             return (!process.defaultApp);
@@ -286,6 +338,11 @@ function createWindow() {
             console.log('ready to show')
             // atvjs bridge is always ready - send started event
             win.webContents.send("wsserver_started")
+            if (shouldAutoShowOnLinuxStartup) {
+                setTimeout(() => {
+                    showWindow();
+                }, 150);
+            }
         })
     })
 }
@@ -298,7 +355,14 @@ function showWindow() {
         //console.log(err);
         // this happens in windows, doesn't seem to affect anything though
     }
-    mb.showWindow();
+    if (isLinux && win && !win.isDestroyed()) {
+        if (win.isMinimized()) {
+            win.restore();
+        }
+        win.show();
+    } else {
+        mb.showWindow();
+    }
     setTimeout(() => {
         mb.window.focus();
     }, 200);
@@ -307,7 +371,11 @@ function showWindow() {
 var showWindowThrottle = lodash.throttle(showWindow, 100);
 
 function hideWindow() {
-    mb.hideWindow();
+    if (isLinux && win && !win.isDestroyed()) {
+        win.minimize();
+    } else {
+        mb.hideWindow();
+    }
     try {
         app.hide();
     } catch (err) {
@@ -348,62 +416,58 @@ function handleVolume() {
     })
 }
 function registerHotkeys() {
+    const isWindowShown = () => {
+        if (!mb || !mb.window) return false;
+        return mb.window.isVisible() && !mb.window.isMinimized();
+    };
+
     var hotkeyPath = path.join(process.env['MYPATH'], "hotkey.txt")
     try {
         globalShortcut.unregisterAll();
     } catch (err) {
         console.log(`Error unregistering hotkeys: ${err}`)
     } 
-    var registered = false;   
+    const toggleWindow = () => {
+        if (isWindowShown()) {
+            hideWindow();
+        } else {
+            showWindow();
+        }
+        win.webContents.send('shortcutWin');
+    };
+
     if (fs.existsSync(hotkeyPath)) {
-        
-        var hotkeys = fs.readFileSync(hotkeyPath, {encoding: 'utf-8'}).trim();
-        if (hotkeys.indexOf(",") > -1) {
-            hotkeys = hotkeys.split(',').map(el => { return el.trim() });
-        } else {
-            hotkeys = [hotkeys];
+        const hotkeys = fs.readFileSync(hotkeyPath, {encoding: 'utf-8'})
+            .split(',')
+            .map(hotkey => hotkey.trim())
+            .filter(hotkey => hotkey !== '');
+
+        if (hotkeys.length === 0) {
+            console.log('Custom hotkey config is empty, skipping hotkey registration')
+            return;
         }
+
         console.log(`Registering custom hotkeys: ${hotkeys}`)
-        var errs = hotkeys.map(hotkey => {
+        const results = hotkeys.map(hotkey => {
             console.log(`Registering hotkey: ${hotkey}`)
-            return globalShortcut.register(hotkey, () => {
-                if (mb.window.isVisible()) {
-                    hideWindow();
-                } else {
-                    showWindow();
+            return globalShortcut.register(hotkey, toggleWindow);
+        });
+        if (!results.every(Boolean)) {
+            results.forEach((registered, index) => {
+                if (!registered) {
+                    console.log(`Error registering hotkey: ${hotkeys[index]}`)
                 }
-                win.webContents.send('shortcutWin');
-            })
-        })
-        // var ret = globalShortcut.registerAll(hotkeys, () => {
-        //     if (mb.window.isVisible()) {
-        //         hideWindow();
-        //     } else {
-        //         showWindow();
-        //     }
-        //     win.webContents.send('shortcutWin');
-        // })
-        var ret = errs.every(el => { return el });
-        if (!ret) {
-            errs.forEach((err, idx) => {
-                if (!err) {
-                    console.log(`Error registering hotkey: ${hotkeys[idx]}`)
-                }
-            })
+            });
             console.log(`Error registering hotkeys: ${hotkeys}`)
-        } else {
-            registered =true;
         }
-    } 
-    if (!registered) {
-        globalShortcut.registerAll(['Super+Shift+R', 'Command+Control+R'], () => {
-            if (mb.window.isVisible()) {
-                hideWindow();
-            } else {
-                showWindow();
-            }
-            win.webContents.send('shortcutWin');
-        })
+        return;
+    }
+
+    const fallbackHotkeys = process.platform === 'darwin'
+        ? ['Command+Control+R']
+        : ['Super+Shift+R', 'Control+Shift+R'];
+    if (!globalShortcut.registerAll(fallbackHotkeys, toggleWindow)) {
+        console.log(`Error registering fallback hotkeys: ${fallbackHotkeys}`)
     }
 }
 
@@ -433,7 +497,9 @@ app.on('window-all-closed', () => {
 })
 
 app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
+    if (mb && mb.window) {
+        showWindow();
+    } else if (BrowserWindow.getAllWindows().length === 0) {
         createWindow()
     }
 })

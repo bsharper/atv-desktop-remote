@@ -12,20 +12,58 @@ const events = new EventEmitter();
 
 // Connection state
 let connection = null;
+let connectionAttempt = 0;
 let pairingSession = null;
 let pairingDevice = null;
 
 // Retry configuration
 const CONNECT_RETRY_DELAY = 1000; // ms between retries
+const SCAN_TIMEOUT_MS = process.platform === 'linux' ? 10000 : 5000;
+const SCAN_ATTEMPTS = process.platform === 'linux' ? 3 : 2;
+
+async function discoverDevices(timeout = SCAN_TIMEOUT_MS, attempts = SCAN_ATTEMPTS) {
+    let devices = [];
+    let lastError = null;
+
+    for (let attempt = 1; attempt <= attempts; attempt += 1) {
+        try {
+            const found = await atvjs.scan(timeout);
+            if (Array.isArray(found) && found.length > 0) {
+                devices = found;
+                break;
+            }
+        } catch (err) {
+            lastError = err;
+        }
+        console.log(`ATV discovery attempt ${attempt}/${attempts} found 0 devices`);
+    }
+
+    if (devices.length === 0 && lastError) {
+        throw lastError;
+    }
+
+    // De-duplicate by address (or identifier fallback)
+    const deduped = new Map();
+    devices.forEach((d) => {
+        const key = d.address || d.identifier || `${d.name}-${d.port || ''}`;
+        if (!deduped.has(key)) {
+            deduped.set(key, d);
+        }
+    });
+
+    const result = Array.from(deduped.values());
+    console.log(`ATV discovery complete: ${result.length} device(s)`);
+    return result;
+}
 
 /**
  * Scan for Apple TV devices on the network
  * @param {number} timeout - Scan timeout in ms
  * @returns {Promise<string[]>} Array of device strings in format "Name (IP)"
  */
-async function scan(timeout = 5000) {
+async function scan(timeout = SCAN_TIMEOUT_MS) {
     try {
-        const devices = await atvjs.scan(timeout);
+        const devices = await discoverDevices(timeout, SCAN_ATTEMPTS);
         return devices.map(d => `${d.name} (${d.address})`);
     } catch (err) {
         console.error('Scan error:', err);
@@ -47,7 +85,7 @@ async function startPair(deviceString) {
     const ip = match[1];
 
     // Scan to get full device info
-    const devices = await atvjs.scan(5000);
+    const devices = await discoverDevices(SCAN_TIMEOUT_MS, SCAN_ATTEMPTS);
     const device = devices.find(d => d.address === ip);
     if (!device) {
         throw new Error('Device not found');
@@ -135,11 +173,37 @@ function getCredIdentifier(creds) {
     return (creds.device && creds.device.identifier) || creds.identifier || null;
 }
 
+function normalizeIdentifier(identifier) {
+    return typeof identifier === 'string' ? identifier.trim().toLowerCase() : '';
+}
+
+function getDeviceIdentifiers(device) {
+    const identifiers = new Set();
+    const add = value => {
+        const normalized = normalizeIdentifier(value);
+        if (normalized) identifiers.add(normalized);
+    };
+
+    if (!device) return identifiers;
+
+    add(device.identifier);
+    Object.entries(device.properties || {}).forEach(([key, value]) => {
+        if (['rpmrtid', 'deviceid', 'macaddress'].includes(key.toLowerCase())) {
+            add(value);
+        }
+    });
+
+    return identifiers;
+}
+
+function credentialMatchesDevice(credentials, discoveredDevice) {
+    const credentialIdentifier = normalizeIdentifier(getCredIdentifier(credentials));
+    if (!credentialIdentifier) return false;
+    return getDeviceIdentifiers(discoveredDevice).has(credentialIdentifier);
+}
+
 function getCredCompanion(creds) {
-    if (!creds) {
-        return null;
-    }
-    return creds.companion || creds.Companion || null;
+    return creds?.companion || creds?.Companion || null;
 }
 
 function credentialsMatch(left, right) {
@@ -147,8 +211,8 @@ function credentialsMatch(left, right) {
         return false;
     }
 
-    const leftIdentifier = getCredIdentifier(left);
-    const rightIdentifier = getCredIdentifier(right);
+    const leftIdentifier = normalizeIdentifier(getCredIdentifier(left));
+    const rightIdentifier = normalizeIdentifier(getCredIdentifier(right));
     if (leftIdentifier && rightIdentifier) {
         return leftIdentifier === rightIdentifier;
     }
@@ -167,15 +231,21 @@ function persistUpdatedCredentialsIfNeeded(providedCredentials, usedCredentials)
         return;
     }
 
-    const updatedCredentials = buildCredentialsFromSnapshot(usedCredentials);
-    setActiveCredentials(updatedCredentials);
+    const updatedCredentials = {
+        ...buildCredentialsFromSnapshot(usedCredentials),
+        wifiNames: providedCredentials.wifiNames || []
+    };
+    localStorage.setItem(ACTIVE_CREDS_KEY, JSON.stringify(updatedCredentials));
 
     const all = getAllCredentials();
     let didUpdateStored = false;
 
     Object.keys(all).forEach((name) => {
         if (credentialsMatch(all[name], providedCredentials)) {
-            all[name] = updatedCredentials;
+            all[name] = {
+                ...updatedCredentials,
+                wifiNames: [...new Set([...(all[name].wifiNames || []), ...updatedCredentials.wifiNames])]
+            };
             didUpdateStored = true;
         }
     });
@@ -204,11 +274,11 @@ function shouldMigrateProvidedCredentials(credentials) {
 }
 
 /**
- * Connect to an Apple TV using credentials, with retry logic
+ * Connect to an Apple TV using stored credentials
  * @param {Object} credentials - Credentials object
- * @param {boolean} isRetry - Whether this is a retry attempt
  */
-async function connect(credentials, isRetry = false) {
+async function connect(credentials) {
+    const attempt = connectionAttempt;
     const normalized = normalizeCredentials(credentials);
     if (!normalized) {
         throw new Error('Invalid credentials format. Please re-pair your Apple TV.');
@@ -222,13 +292,10 @@ async function connect(credentials, isRetry = false) {
 
     // If device info not stored in credentials, we need to scan
     if (!device) {
-        const devices = await atvjs.scan(5000);
-        if (credentials.identifier) {
-            device = devices.find(d => d.identifier === credentials.identifier);
-        }
-        if (!device && devices.length > 0) {
-            device = devices[0];
-        }
+        const devices = await discoverDevices(SCAN_TIMEOUT_MS, SCAN_ATTEMPTS);
+        device = getCredIdentifier(credentials)
+            ? devices.find(candidate => credentialMatchesDevice(credentials, candidate))
+            : devices[0];
         if (!device) {
             throw new Error('Could not find Apple TV on network. Make sure it is powered on.');
         }
@@ -240,15 +307,23 @@ async function connect(credentials, isRetry = false) {
     }
 
     // Connect using atvjs
-    connection = await atvjs.connect(device, creds);
-    window.atvConnection = connection;
-
-    if (!connection.usedCredentialsMatchProvided || shouldMigrateProvidedCredentials(credentials)) {
-        persistUpdatedCredentialsIfNeeded(credentials, connection.usedCredentials);
+    if (attempt !== connectionAttempt) return false;
+    const connected = await atvjs.connect(device, creds);
+    if (attempt !== connectionAttempt) {
+        atvjs.disconnect(connected);
+        return false;
     }
 
-    // Set up connection lost handler
-    atvjs.onConnectionLost(connection, (error) => {
+    connection = connected;
+    window.atvConnection = connection;
+
+    setActiveCredentials(credentials);
+    if (!connected.usedCredentialsMatchProvided || shouldMigrateProvidedCredentials(credentials)) {
+        persistUpdatedCredentialsIfNeeded(credentials, connected.usedCredentials);
+    }
+
+    atvjs.onConnectionLost(connected, (error) => {
+        if (connection !== connected) return;
         console.log('Connection lost:', error);
         connection = null;
         window.atvConnection = null;
@@ -265,35 +340,42 @@ async function connect(credentials, isRetry = false) {
  * @param {Object} credentials
  */
 async function connectWithRetry(credentials) {
-    try {
-        await connect(credentials);
-        appState.transition(States.CONNECTED);
-    } catch (err) {
-        console.error('Connection failed:', err.message);
+    disconnect();
+    const attempt = connectionAttempt;
 
-        if (appState.shouldRetryConnection()) {
-            console.log(`Retrying connection (attempt ${appState.connectRetries + 1})...`);
-            // Stay in CONNECTING state (increments retry counter)
+    while (attempt === connectionAttempt) {
+        try {
+            if (await connect(credentials)) {
+                if (attempt === connectionAttempt) appState.transition(States.CONNECTED);
+                return;
+            }
+        } catch (err) {
+            if (attempt !== connectionAttempt) return;
+            console.error('Connection failed:', err.message);
+
+            if (!appState.shouldRetryConnection()) {
+                const name = credentials.device?.name || 'the selected Apple TV';
+                appState.transition(States.SELECTING_DEVICE, {
+                    message: `Could not connect to ${name}. Try again or choose another Apple TV.`
+                });
+                return;
+            }
+
             appState.transition(States.CONNECTING, { credentials });
-
             await new Promise(resolve => setTimeout(resolve, CONNECT_RETRY_DELAY));
-            return connectWithRetry(credentials);
-        } else {
-            console.log('Max retries reached, falling back to scan');
-            appState.transition(States.SCANNING);
-            throw err;
         }
     }
 }
 
 /**
- * Disconnect from the Apple TV
+ * Disconnect from the Apple TV and invalidate a pending connection.
  */
 function disconnect() {
-    if (connection) {
-        atvjs.disconnect(connection);
-        connection = null;
-    }
+    connectionAttempt++;
+    const previous = connection;
+    connection = null;
+    window.atvConnection = null;
+    if (previous) atvjs.disconnect(previous);
 }
 
 /**
@@ -379,16 +461,24 @@ const ACTIVE_CREDS_KEY = 'atvcreds';
  * Save credentials for a device
  * @param {string} name - Device name
  * @param {Object} creds - Credentials object
+ * @param {string} wifiName - Wi-Fi name recorded during pairing
  */
-function saveCredentials(name, creds) {
+function saveCredentials(name, creds, wifiName = '') {
     let parsed = creds;
     if (typeof creds === 'string') {
         parsed = JSON.parse(creds);
     }
 
     const all = getAllCredentials();
-    all[name] = parsed;
+    const identifier = normalizeIdentifier(getCredIdentifier(parsed));
+    const existingKey = Object.keys(all).find(key => credentialsMatch(all[key], parsed));
+    const storageKey = existingKey || identifier || name;
+    const wifiNames = new Set([...(all[storageKey]?.wifiNames || []), ...(parsed.wifiNames || [])]);
+    if (wifiName) wifiNames.add(wifiName);
+    const savedCredentials = { ...parsed, wifiNames: [...wifiNames] };
+    all[storageKey] = savedCredentials;
     localStorage.setItem(CREDS_KEY, JSON.stringify(all));
+    return savedCredentials;
 }
 
 /**
@@ -397,7 +487,7 @@ function saveCredentials(name, creds) {
  */
 function getAllCredentials() {
     try {
-        return JSON.parse(localStorage.getItem(CREDS_KEY) || '{}');
+        return JSON.parse(localStorage.getItem(CREDS_KEY)) || {};
     } catch {
         return {};
     }
@@ -439,14 +529,43 @@ function getActiveCredentials() {
  * Set the active credentials
  */
 function setActiveCredentials(creds) {
+    const previous = getActiveCredentials();
+    if (getCredCompanion(previous) && !credentialsMatch(previous, creds)) {
+        const all = getAllCredentials();
+        if (!Object.values(all).some(saved => credentialsMatch(previous, saved))) {
+            const name = previous.device?.name || 'Last used Apple TV';
+            let key = name;
+            for (let suffix = 2; Object.hasOwn(all, key); suffix++) {
+                key = `${name} (${suffix})`;
+            }
+            saveCredentials(key, previous);
+        }
+    }
     localStorage.setItem(ACTIVE_CREDS_KEY, JSON.stringify(creds));
 }
 
 /**
- * Get list of saved device names
+ * List paired Apple TVs, including older installations with only active credentials.
  */
-function getSavedDeviceNames() {
-    return Object.keys(getAllCredentials());
+function getPairedDevices() {
+    const activeCredentials = getActiveCredentials();
+    const devices = Object.entries(getAllCredentials())
+        .filter(([, credentials]) => getCredCompanion(credentials))
+        .map(([key, credentials]) => ({
+            name: credentials.device?.name || key,
+            credentials,
+            active: credentialsMatch(credentials, activeCredentials)
+        }));
+
+    if (getCredCompanion(activeCredentials) && !devices.some(device => device.active)) {
+        devices.push({
+            name: activeCredentials.device?.name || 'Last used Apple TV',
+            credentials: activeCredentials,
+            active: true
+        });
+    }
+
+    return devices;
 }
 
 /**
@@ -486,7 +605,7 @@ module.exports = {
     getCredentials,
     getActiveCredentials,
     setActiveCredentials,
-    getSavedDeviceNames,
+    getPairedDevices,
     hasValidCredentials,
 
     // Events
