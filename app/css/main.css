@@ -246,6 +246,26 @@ aside {
     bottom: 0;
 }
 
+#statusText.hasHelpLink {
+    left: 0;
+    right: 0;
+    bottom: 8px;
+    margin: 0;
+    padding: 0 12px;
+    font-size: 1em;
+    line-height: 1.25;
+    text-align: center;
+}
+
+.statusHelpLink {
+    display: block;
+    margin-top: 3px;
+    font-size: 0.85em;
+    font-weight: 400;
+    text-decoration: underline;
+    cursor: pointer;
+}
+
 .ctText {
     font-size: 1.5em;
 }
